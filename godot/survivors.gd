@@ -17,6 +17,9 @@ const CHAR_DEFS := {
 	"savasci": {"name": "Savaşçı Grum", "desc": "Can: Yüksek · Başlangıç: Dönen Balta", "hp": 140.0, "spd": 5.6, "dmg": 1.0, "weapon": "axe", "skin": {"metal": Color("8a6a3a"), "cloth": Color("7a2020")}},
 	"izci": {"name": "İzci Fenna", "desc": "Hız: Yüksek · Başlangıç: Rün Cıvatası", "hp": 100.0, "spd": 6.8, "dmg": 1.0, "weapon": "bolt", "skin": {"metal": Color("3a6a4a"), "cloth": Color("2a5a3a")}},
 	"buyucu": {"name": "Büyücü Odrin", "desc": "Büyü Gücü: Yüksek · Başlangıç: Toprak Patlaması", "hp": 90.0, "spd": 5.2, "dmg": 1.3, "weapon": "nova", "skin": {"metal": Color("4a3a7a"), "cloth": Color("3a2a6a")}},
+	"avci": {"name": "Okçu Lira", "desc": "Menzil: Yüksek · Başlangıç: Ok Yağmuru", "hp": 95.0, "spd": 6.2, "dmg": 1.05, "weapon": "rain", "skin": {"metal": Color("6a5a2a"), "cloth": Color("3a4a2a")}},
+	"sovalye": {"name": "Şövalye Borin", "desc": "Yakın Dövüş: Yüksek · Başlangıç: Fırtına Kırbacı", "hp": 160.0, "spd": 5.0, "dmg": 1.1, "weapon": "whip", "skin": {"metal": Color("9a9aaa"), "cloth": Color("2a3a6a")}},
+	"golge": {"name": "Gölge Kira", "desc": "Dayanıklılık: Orta · Başlangıç: Kara Nefes (aura)", "hp": 110.0, "spd": 6.0, "dmg": 1.0, "weapon": "aura", "skin": {"metal": Color("3a3a4a"), "cloth": Color("1a1a2a")}},
 }
 
 const WEAPON_DEFS := {
@@ -24,8 +27,10 @@ const WEAPON_DEFS := {
 	"bolt": {"name": "Rün Cıvatası", "desc": "En yakın düşmana otomatik mermi fırlatır."},
 	"nova": {"name": "Toprak Patlaması", "desc": "Periyodik olarak çevrene alan hasarı verir."},
 	"rain": {"name": "Ok Yağmuru", "desc": "Yakındaki düşmanların üstüne oklar yağdırır."},
+	"whip": {"name": "Fırtına Kırbacı", "desc": "Önüne doğru geniş bir yay şeklinde vurur."},
+	"aura": {"name": "Kara Nefes", "desc": "Çevrende sürekli alan hasarı veren karanlık bir hale."},
 }
-const WEAPON_MAX := 5
+const WEAPON_MAX := 8
 
 const PASSIVE_DEFS := {
 	"power": {"name": "Güç Taşı", "desc": "Hasar +%10"},
@@ -36,12 +41,27 @@ const PASSIVE_DEFS := {
 }
 const PASSIVE_MAX := 5
 
-var state := "charselect"  # charselect, play, levelup, gameover, paused
+## Bir silah WEAPON_MAX seviyesine ve eşleşen pasif de PASSIVE_MAX seviyesine
+## ulaştığında, silah otomatik olarak çok daha güçlü "evrimleşmiş" bir forma
+## dönüşür (Vampire Survivors'daki silah evrimi gibi). Evrimleşen silah aynı
+## ateşleme fonksiyonunu kullanır ama _evo_bonus() ile belirgin biçimde
+## güçlendirilir ve adı/rengi değişir.
+const EVOLUTION_DEFS := {
+	"axe": {"needs": "power", "name": "Kahraman Baltası", "desc": "Daha büyük, daha fazla ve sersemleten baltalar."},
+	"bolt": {"needs": "magnet", "name": "Rün Yıldırımı", "desc": "Çarptığı düşmandan sıçrayan zincirleme yıldırım."},
+	"nova": {"needs": "heart", "name": "Toprak Çöküşü", "desc": "Çok daha geniş alan, isabet edenleri sersemletir."},
+	"rain": {"needs": "clock", "name": "Yıldız Yağmuru", "desc": "Çok daha fazla ok, çok daha geniş alan."},
+	"whip": {"needs": "boots", "name": "Kasırga Kırbacı", "desc": "Artık her iki yöne de vurur, çok daha geniş yay."},
+	"aura": {"needs": "magnet", "name": "Ölüm Fısıltısı", "desc": "Çok daha geniş ve çok daha güçlü karanlık hale."},
+}
+
+var state := "charselect"  # charselect, play, levelup, gameover, paused, shop, chest
 var char_id := ""
 var P := {}
 var weapons := {}   # id -> level
 var passives := {}  # id -> level
 var w_t := {}       # id -> sonraki ateşleme zamanlayıcısı
+var evolved := {}   # id -> true (silah evrimleşti mi)
 
 var player: Node3D
 var walk_ph := 0.0
@@ -52,6 +72,8 @@ var enemies: Array = []
 var gems: Array = []
 var bolts: Array = []   # uçan mermiler: {node, x, z, vx, vz, dmg, pierce, life}
 var fx_list: Array = [] # geçici görsel efektler: {node, life, max_life, kind}
+var coins: Array = []   # altın parçaları: {node, x, z, val}
+var chests: Array = []  # hazine sandıkları: {node, x, z}
 
 var t := 0.0
 var spawn_t := 0.0
@@ -59,6 +81,26 @@ var kills := 0
 var lvl := 1
 var xp := 0.0
 var xp_next := 8.0
+var gold_run := 0  ## bu koşuda toplanan altın (henüz kalıcı stoka eklenmedi)
+var chest_t := 0.0
+var fired_events: Dictionary = {}  ## t eşiklerinde bir kez tetiklenen olaylar
+
+## ---------- Kalıcı meta ilerleme (koşular arası altın + mağaza) ----------
+const META_PATH := "user://cehennem_meta.json"
+const SHOP_DEFS := {
+	"m_power": {"name": "Güç Eğitimi", "desc": "Hasar +%4 / seviye", "max": 8, "cost0": 40},
+	"m_heart": {"name": "Demirkazan Zırhı", "desc": "Azami can +8 / seviye", "max": 8, "cost0": 40},
+	"m_boots": {"name": "Dağ Çizmeleri", "desc": "Hız +%3 / seviye", "max": 8, "cost0": 35},
+	"m_magnet": {"name": "Cüce Mıknatısı", "desc": "Toplama yarıçapı +%10 / seviye", "max": 6, "cost0": 30},
+	"m_clock": {"name": "Eski Kum Saati", "desc": "Tecrübe kazancı +%6 / seviye", "max": 6, "cost0": 35},
+	"m_luck": {"name": "Cüce Şansı", "desc": "Altın kazancı +%12 / seviye", "max": 8, "cost0": 30},
+}
+var meta_gold := 0
+var meta_lv := {}  # SHOP_DEFS id -> seviye
+
+## Vampire Survivors'daki gibi belirli dakikalarda özel olaylar: mini-boss
+## dalgası + ekranda uyarı. Her değer bir kez tetiklenir (fired_events).
+const MINIBOSS_TIMES := [75.0, 180.0, 300.0, 450.0, 630.0]
 
 var ui: CanvasLayer
 var hp_bar: ProgressBar
@@ -67,20 +109,75 @@ var xp_bar: ProgressBar
 var lvl_lbl: Label
 var timer_lbl: Label
 var kills_lbl: Label
+var gold_lbl: Label
+var event_lbl: Label
 var levelup_box: Control
 var gameover_box: Control
 var charselect_box: Control
+var shop_box: Control
+var chest_box: Control
+var gold_total_lbl: Label
 var weapon_row: HBoxContainer
 var move_stick
 var mobile_controls := false
 
 func _ready() -> void:
+	_load_meta()
 	_build_arena()
 	_build_camera()
 	_build_ui()
 
 func _exit_tree() -> void:
 	pass
+
+## ---------- Kalıcı meta ilerleme (koşular arası) ----------
+
+func _load_meta() -> void:
+	meta_gold = 0
+	meta_lv = {}
+	if not FileAccess.file_exists(META_PATH):
+		return
+	var f := FileAccess.open(META_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var txt := f.get_as_text()
+	f.close()
+	var parsed = JSON.parse_string(txt)
+	if parsed is Dictionary:
+		meta_gold = int(parsed.get("gold", 0))
+		var lv = parsed.get("lv", {})
+		if lv is Dictionary:
+			meta_lv = lv
+
+func _save_meta() -> void:
+	var f := FileAccess.open(META_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify({"gold": meta_gold, "lv": meta_lv}))
+	f.close()
+
+func _meta_cost(id: String, lv: int) -> int:
+	var base: int = int(SHOP_DEFS[id]["cost0"])
+	return base + base * lv * lv / 2
+
+func _meta_apply_to_P() -> void:
+	var dm := float(P.get("dmg_mult", 1.0))
+	var sm := float(P.get("spd_mult", 1.0))
+	var pr := float(P.get("pickup_r", 3.2))
+	var xm := float(P.get("xp_mult", 1.0))
+	var hp_bonus := 0.0
+	dm += 0.04 * int(meta_lv.get("m_power", 0))
+	sm += 0.03 * int(meta_lv.get("m_boots", 0))
+	hp_bonus += 8.0 * int(meta_lv.get("m_heart", 0))
+	pr *= (1.0 + 0.10 * int(meta_lv.get("m_magnet", 0)))
+	xm += 0.06 * int(meta_lv.get("m_clock", 0))
+	P["dmg_mult"] = dm
+	P["spd_mult"] = sm
+	P["pickup_r"] = pr
+	P["xp_mult"] = xm
+	P["maxhp"] = float(P["maxhp"]) + hp_bonus
+	P["hp"] = float(P["hp"]) + hp_bonus
+	P["gold_mult"] = 1.0 + 0.12 * int(meta_lv.get("m_luck", 0))
 
 ## ---------- Kurulum ----------
 
@@ -177,11 +274,20 @@ func _build_ui() -> void:
 	hrow2.add_theme_constant_override("separation", 16)
 	kills_lbl = _label("0 öldürme", 16, Color("d9e2e8"))
 	hrow2.add_child(kills_lbl)
+	gold_lbl = _label("0 altın", 16, Color("ffd23a"))
+	hrow2.add_child(gold_lbl)
 	vb.add_child(hrow2)
 	timer_lbl = _label("00:00", 30, Color.WHITE)
 	timer_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	timer_lbl.position = Vector2(-40, 12)
 	ui.add_child(timer_lbl)
+	event_lbl = _label("", 22, Color("ff8a3a"))
+	event_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	event_lbl.position = Vector2(-160, 46)
+	event_lbl.visible = false
+	event_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	event_lbl.custom_minimum_size = Vector2(320, 0)
+	ui.add_child(event_lbl)
 	weapon_row = HBoxContainer.new()
 	weapon_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	weapon_row.position = Vector2(-220 if mobile_controls else -260, 82 if mobile_controls else 14)
@@ -210,6 +316,8 @@ func _build_ui() -> void:
 	_build_charselect()
 	_build_levelup()
 	_build_gameover()
+	_build_shop()
+	_build_chest_popup()
 
 func _panel_bg(c: Control) -> void:
 	var sb := StyleBoxFlat.new()
@@ -244,6 +352,12 @@ func _build_charselect() -> void:
 	var t2 := _label("Bir kahraman seç — sonsuz dalgalara karşı hayatta kal.", 18, Color("d5e1ea"))
 	t2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(t2)
+	gold_total_lbl = _label("Altın: %d" % meta_gold, 18, Color("ffd23a"))
+	gold_total_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(gold_total_lbl)
+	var shop_btn := _btn("MAĞAZA", 16)
+	shop_btn.pressed.connect(func(): _open_shop())
+	vb.add_child(shop_btn)
 	var hb: BoxContainer = VBoxContainer.new() if get_viewport().get_visible_rect().size.x < 700.0 else HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 10 if get_viewport().get_visible_rect().size.x < 700.0 else 20)
 	vb.add_child(hb)
@@ -273,10 +387,16 @@ func _choose_char(id: String) -> void:
 	char_id = id
 	var cd: Dictionary = CHAR_DEFS[id]
 	P = {"x": 0.0, "z": 0.0, "yaw": 0.0, "hp": float(cd["hp"]), "maxhp": float(cd["hp"]), "spd": float(cd["spd"]), "dmg": float(cd["dmg"]),
-		"dmg_mult": 1.0, "spd_mult": 1.0, "pickup_r": 3.2, "xp_mult": 1.0, "armor": 0.0}
+		"dmg_mult": 1.0, "spd_mult": 1.0, "pickup_r": 3.2, "xp_mult": 1.0, "armor": 0.0, "gold_mult": 1.0}
 	weapons = {String(cd["weapon"]): 1}
 	passives = {}
 	w_t = {}
+	evolved = {}
+	gold_run = 0
+	chest_t = 90.0
+	fired_events = {}
+	_meta_apply_to_P()
+	P["hp"] = P["maxhp"]
 	player = Dwarf.make_dwarf(cd.get("skin", {}))
 	add_child(player)
 	charselect_box.visible = false
@@ -285,6 +405,198 @@ func _choose_char(id: String) -> void:
 		move_stick.visible = true
 	_update_weapon_icons()
 	_update_top_ui()
+
+## ---------- Mağaza (kalıcı yükseltmeler, altınla) ----------
+
+func _build_shop() -> void:
+	shop_box = Control.new()
+	shop_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shop_box.visible = false
+	ui.add_child(shop_box)
+
+func _open_shop() -> void:
+	charselect_box.visible = false
+	_rebuild_shop()
+	shop_box.visible = true
+
+func _rebuild_shop() -> void:
+	for c in shop_box.get_children():
+		c.queue_free()
+	var shade := ColorRect.new()
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.color = Color(0.02, 0.03, 0.04, 0.85)
+	shop_box.add_child(shade)
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_CENTER)
+	vb.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	vb.grow_vertical = Control.GROW_DIRECTION_BOTH
+	vb.add_theme_constant_override("separation", 10)
+	shop_box.add_child(vb)
+	vb.add_child(_label("MAĞAZA", 34, Color("ffd23a")))
+	vb.add_child(_label("Altın: %d" % meta_gold, 18, Color("d5e1ea")))
+	var narrow: bool = get_viewport().get_visible_rect().size.x < 700.0
+	var grid := GridContainer.new()
+	grid.columns = 1 if narrow else 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 10)
+	vb.add_child(grid)
+	for id in SHOP_DEFS:
+		var sd: Dictionary = SHOP_DEFS[id]
+		var lv: int = int(meta_lv.get(id, 0))
+		var mx: int = int(sd["max"])
+		var card := PanelContainer.new()
+		_panel_bg(card)
+		var cv := VBoxContainer.new()
+		cv.custom_minimum_size = Vector2(minf(260.0, get_viewport().get_visible_rect().size.x - 40.0), 0)
+		card.add_child(cv)
+		cv.add_child(_label("%s  (Sv.%d/%d)" % [String(sd["name"]), lv, mx], 16, Color("ffd23a")))
+		cv.add_child(_label(String(sd["desc"]), 13, Color("c7d0d8")))
+		if lv >= mx:
+			cv.add_child(_label("AZAMİ SEVİYE", 13, Color("93d4a0")))
+		else:
+			var cost := _meta_cost(id, lv)
+			var pb := _btn("%d altın — Yükselt" % cost, 14)
+			pb.disabled = meta_gold < cost
+			pb.pressed.connect(func(): _buy_meta(id))
+			cv.add_child(pb)
+		grid.add_child(card)
+	var back := _btn("Geri", 16)
+	back.pressed.connect(func():
+		shop_box.visible = false
+		charselect_box.visible = true
+		gold_total_lbl.text = "Altın: %d" % meta_gold)
+	vb.add_child(back)
+
+func _buy_meta(id: String) -> void:
+	var lv: int = int(meta_lv.get(id, 0))
+	var mx: int = int(SHOP_DEFS[id]["max"])
+	if lv >= mx:
+		return
+	var cost := _meta_cost(id, lv)
+	if meta_gold < cost:
+		return
+	meta_gold -= cost
+	meta_lv[id] = lv + 1
+	_save_meta()
+	_rebuild_shop()
+
+## ---------- Hazine sandığı ----------
+
+func _build_chest_popup() -> void:
+	chest_box = Control.new()
+	chest_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	chest_box.visible = false
+	ui.add_child(chest_box)
+
+func _spawn_chest(x: float, z: float) -> void:
+	var g := Node3D.new()
+	add_child(g)
+	g.position = Vector3(x, 0.0, z)
+	var body := Dwarf.box(g, Vector3(0.9, 0.6, 0.6), Dwarf.mat(Color.html("8a5a2a"), 0.1, 0.6), Vector3(0, 0.3, 0))
+	var lid := Dwarf.box(g, Vector3(0.95, 0.2, 0.65), Dwarf.mat(Color.html("c9a24a"), 0.3, 0.4), Vector3(0, 0.62, 0))
+	chests.append({"node": g, "x": x, "z": z})
+
+func _update_chests(dt: float) -> void:
+	if state != "play":
+		return
+	var i := chests.size() - 1
+	while i >= 0:
+		var c: Dictionary = chests[i]
+		if not is_instance_valid(c["node"]):
+			chests.remove_at(i)
+			i -= 1
+			continue
+		var d: float = Vector2(c["x"] - float(P["x"]), c["z"] - float(P["z"])).length()
+		if d < 1.3:
+			c["node"].queue_free()
+			chests.remove_at(i)
+			_open_chest()
+			return
+		i -= 1
+
+func _open_chest() -> void:
+	state = "chest"
+	if is_instance_valid(move_stick):
+		move_stick.visible = false
+	var chest_gold: int = int((18.0 + randf() * 14.0) * float(P.get("gold_mult", 1.0)))
+	gold_run += chest_gold
+	for c in chest_box.get_children():
+		c.queue_free()
+	var shade := ColorRect.new()
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.color = Color(0.02, 0.03, 0.04, 0.8)
+	chest_box.add_child(shade)
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_CENTER)
+	vb.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	vb.grow_vertical = Control.GROW_DIRECTION_BOTH
+	vb.add_theme_constant_override("separation", 14)
+	chest_box.add_child(vb)
+	vb.add_child(_label("HAZİNE SANDIĞI!", 30, Color("ffd23a")))
+	vb.add_child(_label("+%d altın" % chest_gold, 18, Color("ffd23a")))
+	var hb: BoxContainer = VBoxContainer.new() if get_viewport().get_visible_rect().size.x < 700.0 else HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 10 if get_viewport().get_visible_rect().size.x < 700.0 else 18)
+	vb.add_child(hb)
+	var opts := _roll_levelup_options()
+	for opt in opts:
+		var card := PanelContainer.new()
+		_panel_bg(card)
+		var cv := VBoxContainer.new()
+		cv.custom_minimum_size = Vector2(minf(220.0, get_viewport().get_visible_rect().size.x - 40.0), 0)
+		card.add_child(cv)
+		cv.add_child(_label(String(opt["name"]), 16, Color("ffd23a")))
+		cv.add_child(_label(String(opt["sub"]), 12, Color("93d4a0")))
+		var ds := _label(String(opt["desc"]), 12, Color("c7d0d8"))
+		ds.autowrap_mode = TextServer.AUTOWRAP_WORD
+		cv.add_child(ds)
+		var pb := _btn("SEÇ", 14)
+		pb.pressed.connect(func(): _pick_chest_reward(opt))
+		cv.add_child(pb)
+		hb.add_child(card)
+	if opts.is_empty():
+		var only_gold := _btn("Devam Et", 16)
+		only_gold.pressed.connect(func(): _close_chest_popup())
+		vb.add_child(only_gold)
+	chest_box.visible = true
+
+func _pick_chest_reward(opt: Dictionary) -> void:
+	if opt["kind"] == "w":
+		weapons[opt["id"]] = int(weapons.get(opt["id"], 0)) + 1
+		_check_evolution(String(opt["id"]))
+	else:
+		passives[opt["id"]] = int(passives.get(opt["id"], 0)) + 1
+		_apply_passives()
+		_check_evolution_all()
+	_update_weapon_icons()
+	_close_chest_popup()
+
+func _close_chest_popup() -> void:
+	chest_box.visible = false
+	state = "play"
+	if is_instance_valid(move_stick):
+		move_stick.visible = true
+
+## ---------- Silah evrimi ----------
+
+func _check_evolution_all() -> void:
+	for wid in weapons:
+		_check_evolution(wid)
+
+func _check_evolution(wid: String) -> void:
+	if evolved.get(wid, false):
+		return
+	if not EVOLUTION_DEFS.has(wid):
+		return
+	if int(weapons.get(wid, 0)) < WEAPON_MAX:
+		return
+	var needs := String(EVOLUTION_DEFS[wid]["needs"])
+	if int(passives.get(needs, 0)) < PASSIVE_MAX:
+		return
+	evolved[wid] = true
+	_show_event_banner("%s EVRİMLEŞTİ!" % String(EVOLUTION_DEFS[wid]["name"]))
+
+func _evo_bonus(wid: String) -> float:
+	return 1.8 if evolved.get(wid, false) else 1.0
 
 ## ---------- Seviye atlama ----------
 
@@ -347,9 +659,11 @@ func _roll_levelup_options() -> Array:
 func _pick_levelup(opt: Dictionary) -> void:
 	if opt["kind"] == "w":
 		weapons[opt["id"]] = int(weapons.get(opt["id"], 0)) + 1
+		_check_evolution(String(opt["id"]))
 	else:
 		passives[opt["id"]] = int(passives.get(opt["id"], 0)) + 1
 		_apply_passives()
+		_check_evolution_all()
 	levelup_box.visible = false
 	state = "play"
 	if is_instance_valid(move_stick):
@@ -388,6 +702,13 @@ func _build_gameover() -> void:
 	ui.add_child(gameover_box)
 
 func _show_gameover() -> void:
+	# Koşu bittiğinde toplanan altın kalıcı stoka eklenir (TEKRAR DENE bile
+	# seçilse altın kaybolmaz — VS'deki gibi).
+	var earned_gold := gold_run
+	if gold_run > 0:
+		meta_gold += gold_run
+		gold_run = 0
+		_save_meta()
 	for c in gameover_box.get_children():
 		c.queue_free()
 	var shade := ColorRect.new()
@@ -406,6 +727,7 @@ func _show_gameover() -> void:
 	vb.add_child(_label("Süre: %02d:%02d" % [mm, ss], 20, Color.WHITE))
 	vb.add_child(_label("Seviye: %d" % lvl, 20, Color.WHITE))
 	vb.add_child(_label("Öldürme: %d" % kills, 20, Color.WHITE))
+	vb.add_child(_label("Kazanılan Altın: %d  (Toplam: %d)" % [earned_gold, meta_gold], 18, Color("ffd23a")))
 	var again := _btn("TEKRAR DENE", 18)
 	again.pressed.connect(func(): _restart_run())
 	vb.add_child(again)
@@ -418,6 +740,10 @@ func _show_gameover() -> void:
 		move_stick.visible = false
 
 func _restart_run() -> void:
+	if _aura_fx != null and is_instance_valid(_aura_fx):
+		_aura_fx.queue_free()
+	_aura_fx = null
+	_aura_r = -1.0
 	for e in enemies:
 		if is_instance_valid(e["node"]):
 			e["node"].queue_free()
@@ -434,6 +760,14 @@ func _restart_run() -> void:
 		if is_instance_valid(f["node"]):
 			f["node"].queue_free()
 	fx_list.clear()
+	for c in coins:
+		if is_instance_valid(c["node"]):
+			c["node"].queue_free()
+	coins.clear()
+	for c in chests:
+		if is_instance_valid(c["node"]):
+			c["node"].queue_free()
+	chests.clear()
 	if player != null and is_instance_valid(player):
 		player.queue_free()
 	t = 0.0
@@ -446,6 +780,12 @@ func _restart_run() -> void:
 	_choose_char(char_id)
 
 func _exit_run() -> void:
+	# Koşuda toplanan altın kalıcı stoka eklensin (oyun bitmeden menüye
+	# dönülse bile) — VS'deki gibi, toplanan altın asla kaybolmaz.
+	if gold_run > 0:
+		meta_gold += gold_run
+		gold_run = 0
+		_save_meta()
 	if on_exit.is_valid():
 		on_exit.call()
 
@@ -470,11 +810,81 @@ func _tick_play(dt: float) -> void:
 	_update_bolts(dt)
 	_update_enemies(dt)
 	_update_gems(dt)
+	_update_coins(dt)
+	_update_chests(dt)
 	_update_fx(dt)
 	_spawn_wave(dt)
+	_tick_chest_timer(dt)
+	_tick_events()
+	_update_event_banner(dt)
 	_update_top_ui()
+	if state != "play":
+		return
 	if int(t) != int(t - dt):
 		timer_lbl.text = "%02d:%02d" % [int(t) / 60, int(t) % 60]
+
+func _tick_chest_timer(dt: float) -> void:
+	chest_t -= dt
+	if chest_t <= 0.0:
+		chest_t = 75.0 + randf() * 30.0
+		var a := randf() * TAU
+		var r := 6.0 + randf() * 8.0
+		var cx: float = float(P["x"]) + cos(a) * r
+		var cz: float = float(P["z"]) + sin(a) * r
+		var d := Vector2(cx, cz).length()
+		if d > ARENA_R - 2.0:
+			var nrm := Vector2(cx, cz).normalized()
+			cx = nrm.x * (ARENA_R - 2.0)
+			cz = nrm.y * (ARENA_R - 2.0)
+		_spawn_chest(cx, cz)
+
+## Vampire Survivors'daki "curse"/mini-boss anları gibi: belirli dakikalarda
+## ekranda uyarı belirir ve güçlü bir düşman dalgası doğar.
+func _tick_events() -> void:
+	for mt in MINIBOSS_TIMES:
+		if t >= mt and not fired_events.has(mt):
+			fired_events[mt] = true
+			_trigger_miniboss_wave()
+
+func _trigger_miniboss_wave() -> void:
+	var names := ["İhtiyar Kurt Reisi", "Zırhlı Domuz Şefi", "Kabus Ayısı"]
+	_show_event_banner("%s beliriyor!" % names[randi() % names.size()])
+	var kind := _enemy_tier()
+	for i in 6:
+		_spawn_enemy()
+	_spawn_boss(kind)
+
+func _spawn_boss(kind: String) -> void:
+	var a := randf() * TAU
+	var r := ARENA_R * 1.05
+	var x: float = float(P["x"]) + cos(a) * r
+	var z: float = float(P["z"]) + sin(a) * r
+	var node: Node3D
+	match kind:
+		"boar": node = Dwarf.make_boar()
+		"bear": node = Dwarf.make_bear()
+		_: node = Dwarf.make_wolf()
+	node.scale = Vector3.ONE * 1.6
+	add_child(node)
+	var hp_scale: float = 1.0 + t * 0.03
+	var base_hp: float = {"wolf": 10.0, "boar": 16.0, "bear": 34.0}[kind]
+	var base_dmg: float = {"wolf": 4.0, "boar": 6.0, "bear": 10.0}[kind]
+	var base_spd: float = {"wolf": 3.6, "boar": 3.0, "bear": 2.6}[kind]
+	enemies.append({"node": node, "x": x, "z": z, "hp": float(base_hp) * hp_scale * 7.0, "maxhp": float(base_hp) * hp_scale * 7.0,
+		"dmg": float(base_dmg) * 1.6, "spd": float(base_spd) * 0.85, "hit_cd": 0.0, "walk_ph": randf() * TAU, "legs": node.get_meta("legs", []),
+		"boss": true, "gold": 40 + int(t / 10.0)})
+
+var _event_ft := 0.0
+func _show_event_banner(txt: String) -> void:
+	event_lbl.text = txt
+	event_lbl.visible = true
+	_event_ft = 4.0
+
+func _update_event_banner(dt: float) -> void:
+	if _event_ft > 0.0:
+		_event_ft -= dt
+		if _event_ft <= 0.0:
+			event_lbl.visible = false
 
 func _move_player(dt: float) -> void:
 	var ix := 0.0
@@ -563,6 +973,10 @@ func _update_enemies(dt: float) -> void:
 			var gz: float = e["z"]
 			e["node"].queue_free()
 			_spawn_gem(gx, gz, 2.0 + randf() * 2.0)
+			if e.get("boss", false):
+				_spawn_coin(gx, gz, int(e.get("gold", 30)))
+			elif randf() < 0.28:
+				_spawn_coin(gx + randf_range(-0.4, 0.4), gz + randf_range(-0.4, 0.4), 1 + randi() % 3)
 			kills += 1
 			enemies.remove_at(i)
 			i -= 1
@@ -604,6 +1018,9 @@ func _fire_weapons(dt: float) -> void:
 		if wid == "axe":
 			_tick_axe(lv, dt)
 			continue
+		if wid == "aura":
+			_tick_aura(lv, dt)
+			continue
 		if tleft > 0.0:
 			w_t[wid] = tleft
 			continue
@@ -617,13 +1034,17 @@ func _fire_weapons(dt: float) -> void:
 			"rain":
 				w_t[wid] = maxf(0.8, 1.9 - lv * 0.16)
 				_fire_rain(lv)
+			"whip":
+				w_t[wid] = maxf(0.4, 1.1 - lv * 0.09)
+				_fire_whip(lv)
 
 var axe_ph := 0.0
 func _tick_axe(lv: int, dt: float) -> void:
 	axe_ph += dt * 2.6
-	var n: int = 1 + lv
-	var r := 2.4
-	var dmg: float = 7.0 * float(P["dmg_mult"]) * (1.0 + 0.25 * lv)
+	var evo: bool = evolved.get("axe", false)
+	var n: int = 1 + lv + (2 if evo else 0)
+	var r := 2.4 * (1.2 if evo else 1.0)
+	var dmg: float = 7.0 * float(P["dmg_mult"]) * (1.0 + 0.25 * lv) * _evo_bonus("axe")
 	for k in n:
 		var ang := axe_ph + TAU * float(k) / float(n)
 		var ax: float = float(P["x"]) + cos(ang) * r
@@ -651,9 +1072,10 @@ func _fire_bolt(lv: int) -> void:
 	var d: float = Vector2(dx, dz).length()
 	if d < 0.01:
 		return
+	var evo: bool = evolved.get("bolt", false)
 	var node := Dwarf.sph(self, 0.18, Dwarf.mat(Color.html("8a3aff"), 0.0, 0.3, Color.html("9a50ff"), 2.4), Vector3(P["x"], 1.0, P["z"]))
 	bolts.append({"node": node, "x": P["x"], "z": P["z"], "vx": dx / d * 11.0, "vz": dz / d * 11.0,
-		"dmg": 9.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv), "pierce": 1 + lv / 2, "life": 2.2})
+		"dmg": 9.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv) * _evo_bonus("bolt"), "pierce": 1 + lv / 2, "life": 2.2, "chain": 3 if evo else 0})
 
 func _update_bolts(dt: float) -> void:
 	var i := bolts.size() - 1
@@ -670,6 +1092,9 @@ func _update_bolts(dt: float) -> void:
 				_hit_enemy(e, b["dmg"])
 				b["pierce"] -= 1
 				hit = true
+				var chain: int = int(b.get("chain", 0))
+				if chain > 0:
+					_chain_lightning(e["x"], e["z"], b["dmg"] * 0.7, chain, [e])
 				break
 		if b["life"] <= 0.0 or (hit and b["pierce"] <= 0):
 			if is_instance_valid(b["node"]):
@@ -680,26 +1105,100 @@ func _update_bolts(dt: float) -> void:
 		bolts[i] = b
 		i -= 1
 
+func _chain_lightning(x: float, z: float, dmg: float, hops: int, already: Array) -> void:
+	if hops <= 0 or dmg <= 0.1:
+		return
+	var best: Dictionary = {}
+	var bd := 1e9
+	for e in enemies:
+		if already.has(e):
+			continue
+		var d: float = Vector2(e["x"] - x, e["z"] - z).length()
+		if d < 4.0 and d < bd:
+			bd = d
+			best = e
+	if best.is_empty():
+		return
+	_hit_enemy(best, dmg)
+	var bolt_fx := Dwarf.cyl(self, 0.05, 0.05, bd, Dwarf.mat(Color.html("8a3aff"), 0.0, 0.3, Color.html("c090ff"), 2.0), Vector3((x + best["x"]) * 0.5, 1.0, (z + best["z"]) * 0.5))
+	bolt_fx.look_at_from_position(Vector3((x + best["x"]) * 0.5, 1.0, (z + best["z"]) * 0.5), Vector3(best["x"], 1.0, best["z"]), Vector3.UP)
+	bolt_fx.rotate_object_local(Vector3.RIGHT, PI / 2.0)
+	fx_list.append({"node": bolt_fx, "life": 0.12, "max_life": 0.12, "kind": "chain"})
+	var next_already: Array = already.duplicate()
+	next_already.append(best)
+	_chain_lightning(best["x"], best["z"], dmg * 0.75, hops - 1, next_already)
+
 func _fire_nova(lv: int) -> void:
-	var r := 3.0 + 0.4 * lv
-	var dmg: float = 10.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv)
+	var evo: bool = evolved.get("nova", false)
+	var r := (3.0 + 0.4 * lv) * (1.5 if evo else 1.0)
+	var dmg: float = 10.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv) * _evo_bonus("nova")
 	for e in enemies:
 		if Vector2(e["x"] - P["x"], e["z"] - P["z"]).length() < r:
 			_hit_enemy(e, dmg)
+			if evo:
+				e["hit_cd"] = maxf(float(e.get("hit_cd", 0.0)), 1.0)  ## sersemlet: bir süre vuramaz
 	var ring := Dwarf.cyl(self, r, r, 0.08, Dwarf.mat(Color.html("ff8a3a"), 0.0, 0.4, Color.html("ff6a1a"), 2.0), Vector3(P["x"], 0.08, P["z"]))
 	fx_list.append({"node": ring, "life": 0.3, "max_life": 0.3, "kind": "nova"})
 
 func _fire_rain(lv: int) -> void:
-	var n: int = mini(3 + lv, enemies.size())
+	var evo: bool = evolved.get("rain", false)
+	var n: int = mini(3 + lv + (4 if evo else 0), enemies.size())
 	var pool := enemies.duplicate()
 	pool.sort_custom(func(a, b): return Vector2(a["x"] - P["x"], a["z"] - P["z"]).length() < Vector2(b["x"] - P["x"], b["z"] - P["z"]).length())
-	var dmg: float = 8.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv)
+	var dmg: float = 8.0 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv) * _evo_bonus("rain")
 	for k in n:
 		var e: Dictionary = pool[k]
 		_hit_enemy(e, dmg)
 		var mark := Dwarf.cone(self, 0.3, 0.6, Dwarf.mat(Color.html("ffd23a"), 0.0, 0.3, Color.html("ffd23a"), 1.6), Vector3(e["x"], 1.6, e["z"]))
 		mark.rotation.x = PI
 		fx_list.append({"node": mark, "life": 0.25, "max_life": 0.25, "kind": "rain"})
+
+## ---------- Fırtına Kırbacı (whip): önüne doğru geniş yay ----------
+func _fire_whip(lv: int) -> void:
+	var evo: bool = evolved.get("whip", false)
+	var r := 3.4 + 0.2 * lv
+	var half_arc := deg_to_rad(55.0 + 6.0 * lv)
+	var dmg: float = 9.0 * float(P["dmg_mult"]) * (1.0 + 0.25 * lv) * _evo_bonus("whip")
+	var dirs: Array = [float(P["yaw"])]
+	if evo:
+		dirs.append(float(P["yaw"]) + PI)  ## evrimleşince arkaya da vurur
+	for dir_yaw in dirs:
+		var fx := Dwarf.box(self, Vector3(r * 1.1, 0.08, r * 0.9), Dwarf.mat(Color.html("d8d8e8"), 0.4, 0.3, Color.html("ffffff"), 1.0), Vector3(P["x"], 0.1, P["z"]))
+		fx.rotation.y = dir_yaw
+		fx.position += Vector3(sin(dir_yaw), 0.0, cos(dir_yaw)) * r * 0.4
+		fx_list.append({"node": fx, "life": 0.18, "max_life": 0.18, "kind": "whip"})
+		for e in enemies:
+			var dx: float = e["x"] - float(P["x"])
+			var dz: float = e["z"] - float(P["z"])
+			var d := Vector2(dx, dz).length()
+			if d > r or d < 0.01:
+				continue
+			var ang := atan2(dx, dz)
+			var diff := wrapf(ang - dir_yaw, -PI, PI)
+			if absf(diff) < half_arc:
+				_hit_enemy(e, dmg)
+
+## ---------- Kara Nefes (aura): sürekli, periyodik alan hasarı ----------
+var _aura_t := 0.0
+var _aura_fx: MeshInstance3D = null
+var _aura_r := -1.0
+func _tick_aura(lv: int, dt: float) -> void:
+	var evo: bool = evolved.get("aura", false)
+	var r := (2.0 + 0.25 * lv) * (1.5 if evo else 1.0)
+	if _aura_fx == null or not is_instance_valid(_aura_fx) or not is_equal_approx(r, _aura_r):
+		if _aura_fx != null and is_instance_valid(_aura_fx):
+			_aura_fx.queue_free()
+		_aura_r = r
+		_aura_fx = Dwarf.cyl(self, r, r, 0.05, Dwarf.mat(Color.html("5a2a7a"), 0.0, 0.5, Color.html("8a3aff"), 1.0), Vector3(P["x"], 0.05, P["z"]))
+	_aura_fx.position = Vector3(float(P["x"]), 0.05, float(P["z"]))
+	_aura_t -= dt
+	if _aura_t > 0.0:
+		return
+	_aura_t = 0.35
+	var dmg: float = 3.2 * float(P["dmg_mult"]) * (1.0 + 0.3 * lv) * _evo_bonus("aura")
+	for e in enemies:
+		if Vector2(e["x"] - float(P["x"]), e["z"] - float(P["z"])).length() < r:
+			_hit_enemy(e, dmg)
 
 func _update_fx(dt: float) -> void:
 	var i := fx_list.size() - 1
@@ -767,6 +1266,31 @@ func _gain_xp(v: float) -> void:
 		_rebuild_levelup_cards()
 		levelup_box.visible = true
 
+func _spawn_coin(x: float, z: float, val: int) -> void:
+	var node := Dwarf.sph(self, 0.12, Dwarf.mat(Color.html("ffd23a"), 0.6, 0.3, Color.html("ffcf3a"), 1.2), Vector3(x, 0.4, z))
+	coins.append({"node": node, "x": x, "z": z, "val": val})
+
+func _update_coins(dt: float) -> void:
+	var i := coins.size() - 1
+	while i >= 0:
+		var c: Dictionary = coins[i]
+		var d: float = Vector2(c["x"] - float(P["x"]), c["z"] - float(P["z"])).length()
+		if d < float(P["pickup_r"]):
+			var pull := 1.0 if d < 0.6 else minf(1.0, dt * 9.0)
+			c["x"] = lerpf(c["x"], P["x"], pull)
+			c["z"] = lerpf(c["z"], P["z"], pull)
+			if is_instance_valid(c["node"]):
+				c["node"].position = Vector3(c["x"], 0.4, c["z"])
+			if d < 0.45:
+				gold_run += int(round(float(c["val"]) * float(P.get("gold_mult", 1.0))))
+				if is_instance_valid(c["node"]):
+					c["node"].queue_free()
+				coins.remove_at(i)
+				i -= 1
+				continue
+		coins[i] = c
+		i -= 1
+
 func _update_top_ui() -> void:
 	hp_bar.max_value = P["maxhp"]
 	hp_bar.value = P["hp"]
@@ -775,6 +1299,7 @@ func _update_top_ui() -> void:
 	xp_bar.value = xp
 	lvl_lbl.text = "Sv.%d" % lvl
 	kills_lbl.text = "%d öldürme" % kills
+	gold_lbl.text = "%d altın" % gold_run
 
 func _update_weapon_icons() -> void:
 	for c in weapon_row.get_children():
@@ -783,7 +1308,10 @@ func _update_weapon_icons() -> void:
 		var chip := PanelContainer.new()
 		_panel_bg(chip)
 		chip.custom_minimum_size = Vector2(0, 0)
-		var l := _label("%s Lv%d" % [String(WEAPON_DEFS[wid]["name"]), int(weapons[wid])], 12, Color("ffd23a"))
+		var is_evo: bool = evolved.get(wid, false)
+		var wname: String = String(EVOLUTION_DEFS[wid]["name"]) if is_evo else String(WEAPON_DEFS[wid]["name"])
+		var lvtxt: String = "MAX" if is_evo else "Lv%d" % int(weapons[wid])
+		var l := _label("%s %s" % [wname, lvtxt], 12, Color("ff8ad8") if is_evo else Color("ffd23a"))
 		chip.add_child(l)
 		weapon_row.add_child(chip)
 	for pid in passives:

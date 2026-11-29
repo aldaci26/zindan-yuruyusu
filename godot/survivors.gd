@@ -117,7 +117,7 @@ var charselect_box: Control
 var shop_box: Control
 var chest_box: Control
 var gold_total_lbl: Label
-var weapon_row: HBoxContainer
+var weapon_row: HFlowContainer
 var move_stick
 var mobile_controls := false
 
@@ -288,11 +288,15 @@ func _build_ui() -> void:
 	event_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	event_lbl.custom_minimum_size = Vector2(320, 0)
 	ui.add_child(event_lbl)
-	weapon_row = HBoxContainer.new()
+	weapon_row = HFlowContainer.new()
 	weapon_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	weapon_row.position = Vector2(-220 if mobile_controls else -260, 82 if mobile_controls else 14)
+	weapon_row.custom_minimum_size = Vector2(210 if mobile_controls else 250, 0)
+	weapon_row.size = Vector2(210 if mobile_controls else 250, 0)
+	weapon_row.alignment = FlowContainer.ALIGNMENT_END
 	weapon_row.scale = Vector2.ONE * (0.72 if mobile_controls else 1.0)
-	weapon_row.add_theme_constant_override("separation", 6)
+	weapon_row.add_theme_constant_override("h_separation", 6)
+	weapon_row.add_theme_constant_override("v_separation", 6)
 	ui.add_child(weapon_row)
 	if mobile_controls:
 		move_stick = TouchJoystick.new()
@@ -339,13 +343,18 @@ func _build_charselect() -> void:
 	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	shade.color = Color(0.02, 0.03, 0.04, 0.78)
 	charselect_box.add_child(shade)
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	charselect_box.add_child(scroll)
+	var center := CenterContainer.new()
+	center.custom_minimum_size = Vector2(get_viewport().get_visible_rect().size.x, 0)
+	scroll.add_child(center)
 	var vb := VBoxContainer.new()
-	vb.set_anchors_preset(Control.PRESET_CENTER)
-	vb.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	vb.grow_vertical = Control.GROW_DIRECTION_BOTH
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_theme_constant_override("separation", 14)
-	charselect_box.add_child(vb)
+	center.add_child(vb)
 	var t1 := _label("MERMİ CEHENNEMİ", 44, Color("ff6a4a"))
 	t1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(t1)
@@ -358,15 +367,18 @@ func _build_charselect() -> void:
 	var shop_btn := _btn("MAĞAZA", 16)
 	shop_btn.pressed.connect(func(): _open_shop())
 	vb.add_child(shop_btn)
-	var hb: BoxContainer = VBoxContainer.new() if get_viewport().get_visible_rect().size.x < 700.0 else HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 10 if get_viewport().get_visible_rect().size.x < 700.0 else 20)
-	vb.add_child(hb)
+	var narrow: bool = get_viewport().get_visible_rect().size.x < 700.0
+	var grid := GridContainer.new()
+	grid.columns = 1 if narrow else (2 if get_viewport().get_visible_rect().size.x < 1000.0 else 3)
+	grid.add_theme_constant_override("h_separation", 16)
+	grid.add_theme_constant_override("v_separation", 12)
+	vb.add_child(grid)
 	for id in CHAR_DEFS:
 		var cd: Dictionary = CHAR_DEFS[id]
 		var card := PanelContainer.new()
 		_panel_bg(card)
 		var cv := VBoxContainer.new()
-		cv.custom_minimum_size = Vector2(220, 0)
+		cv.custom_minimum_size = Vector2(minf(220.0, get_viewport().get_visible_rect().size.x - 40.0), 0)
 		card.add_child(cv)
 		var nm := _label(String(cd["name"]), 18, Color("ffd23a"))
 		nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -378,7 +390,7 @@ func _build_charselect() -> void:
 		var pb := _btn("SEÇ", 16)
 		pb.pressed.connect(func(): _choose_char(id))
 		cv.add_child(pb)
-		hb.add_child(card)
+		grid.add_child(card)
 	var back := _btn("Ana Menüye Dön", 14)
 	back.pressed.connect(func(): _exit_run())
 	vb.add_child(back)
@@ -426,12 +438,17 @@ func _rebuild_shop() -> void:
 	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	shade.color = Color(0.02, 0.03, 0.04, 0.85)
 	shop_box.add_child(shade)
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	shop_box.add_child(scroll)
+	var center := CenterContainer.new()
+	center.custom_minimum_size = Vector2(get_viewport().get_visible_rect().size.x, 0)
+	scroll.add_child(center)
 	var vb := VBoxContainer.new()
-	vb.set_anchors_preset(Control.PRESET_CENTER)
-	vb.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	vb.grow_vertical = Control.GROW_DIRECTION_BOTH
 	vb.add_theme_constant_override("separation", 10)
-	shop_box.add_child(vb)
+	center.add_child(vb)
 	vb.add_child(_label("MAĞAZA", 34, Color("ffd23a")))
 	vb.add_child(_label("Altın: %d" % meta_gold, 18, Color("d5e1ea")))
 	var narrow: bool = get_viewport().get_visible_rect().size.x < 700.0

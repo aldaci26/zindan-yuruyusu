@@ -201,7 +201,7 @@ func _build_overlay() -> void:
 	layer.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "WotLK yönü • karakter + yaratık + buzlu kale kapısı • izole test sahnesi"
+	subtitle.text = "WotLK yönü - karakter + yaratık + buzlu kale kapısı - izole test sahnesi"
 	subtitle.position = Vector2(30.0, 55.0)
 	subtitle.add_theme_font_size_override("font_size", 13)
 	subtitle.add_theme_color_override("font_color", Color("#d4e1e9"))

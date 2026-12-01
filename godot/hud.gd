@@ -334,7 +334,7 @@ func _build_minimap() -> void:
 	shout_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	shout_lbl.visible = false
 	root.add_child(shout_lbl)
-	sneak_lbl = _label("● GİZLENİYORSUN", 14, Color("b060ff"), 3)
+	sneak_lbl = _label("* GİZLENİYORSUN", 14, Color("b060ff"), 3)
 	_place(sneak_lbl, 0.5, 0.0, 0.5, 0.0, -150, 90, 150, 110)
 	sneak_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sneak_lbl.visible = false
@@ -478,7 +478,7 @@ func _build_actionbar() -> void:
 		var s2 = Parts.Slot.new()
 		s2.idx = 9 + j
 		s2.position = Vector2(8 + j * 50, 6)
-		s2.key_text = "⇧%d" % (j + 1)
+		s2.key_text = "S%d" % (j + 1)
 		s2.kind = ABIL[9 + j]["kind"]
 		s2.pos = 9 + j
 		s2.swapped.connect(swap_slots)

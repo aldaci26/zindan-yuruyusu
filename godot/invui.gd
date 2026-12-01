@@ -696,7 +696,7 @@ func refresh() -> void:
 		set_text += "[color=%s]%s  %d/%d[/color]" % [color, sd["name"], have, sd["pieces"].size()]
 		for bonus in sd["bonus"]:
 			if have >= int(bonus["n"]):
-				set_text += "  [color=#1eff00]✓ %s[/color]" % bonus["txt"]
+				set_text += "  [color=#1eff00][x] %s[/color]" % bonus["txt"]
 		set_text += "\n"
 	set_lbl.text = set_text
 	cursor.visible = held != null

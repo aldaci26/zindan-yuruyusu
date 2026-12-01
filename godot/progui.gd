@@ -128,7 +128,7 @@ func _tab_skills() -> void:
 			b.add_theme_font_size_override("font_size", 12)
 			b.custom_minimum_size = Vector2(0, 26)
 			if owned:
-				b.text = "✔ %s: %s" % [pk["name"], pk["desc"]]
+				b.text = "[x] %s: %s" % [pk["name"], pk["desc"]]
 				b.disabled = true
 			else:
 				b.text = "%s (Beceri %d): %s" % [pk["name"], pk["req"], pk["desc"]]
@@ -241,5 +241,5 @@ func _tab_ach() -> void:
 		var done: bool = game.P["ach"].has(a["id"])
 		var v: int = game.ach_value(a)
 		var goal: int = a["goal"]
-		_add(_label("%s%s  (%d puan)" % ["✔ " if done else "", a["name"], a["pts"]], 14, Color("ffe45c") if done else Color("c8c8c8")))
+		_add(_label("%s%s  (%d puan)" % ["[x] " if done else "", a["name"], a["pts"]], 14, Color("ffe45c") if done else Color("c8c8c8")))
 		_add(_label("%s   %d/%d" % [a["desc"], mini(v, goal), goal], 12, Color("9a9a9a") if not done else Color("b8c8a8")))

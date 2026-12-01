@@ -1842,7 +1842,7 @@ func skill_xp(id: String, amt: float) -> void:
 		hud.say("%s becerisi arttı: %d" % [nm, lv], Color("9be8a8"))
 		sfx.play("quest", -8)
 		if lv % 10 == 0 and Skills.points_free(P["lvl"], P["skl"], P["perks"]) > 0:
-			hud.say("Yeni perk seçebilirsin! (K › Beceriler)", Color("f2c75c"))
+			hud.say("Yeni perk seçebilirsin! (K -> Beceriler)", Color("f2c75c"))
 		if progui != null:
 			progui.refresh()
 
@@ -3258,7 +3258,7 @@ func ui_slot_click(kind: String, key, button: int) -> void:
 					if dr["err"] != "":
 						hud.say(dr["err"], Color("ff6a5a"))
 					else:
-						hud.say("Parçalandı: %s → %d Büyülü Toz%s" % [dr["name"], dr["dust"], (", %d Parlak Öz" % dr["ess"]) if dr["ess"] > 0 else ""], Color("c8a2ff"))
+						hud.say("Parçalandı: %s -> %d Büyülü Toz%s" % [dr["name"], dr["dust"], (", %d Parlak Öz" % dr["ess"]) if dr["ess"] > 0 else ""], Color("c8a2ff"))
 						ring_fx(Vector3(P["x"], P["y"], P["z"]), 1.4, Color("c8a2ff"), 0.5)
 						sfx.play("block", -4)
 						if P["prof"].has("smith"):
@@ -4982,7 +4982,7 @@ func _talk_choose(npc_id: String, o: Dictionary) -> void:
 		var rl := randi_range(1, 20)
 		var ok: bool = rl + bonus >= int(ck["dc"])
 		skill_xp("speech", 3.0)
-		hud.say("İkna %s  (zar %d + %d ≥ %d)" % ["başarılı" if ok else "başarısız", rl, bonus, ck["dc"]], Color("7fe08a") if ok else Color("ff9a8a"))
+		hud.say("İkna %s  (zar %d + %d >= %d)" % ["başarılı" if ok else "başarısız", rl, bonus, ck["dc"]], Color("7fe08a") if ok else Color("ff9a8a"))
 		talk_node(npc_id, ck["ok"] if ok else ck["fail"])
 		return
 	var nx: String = o.get("next", "")

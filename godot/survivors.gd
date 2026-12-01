@@ -671,13 +671,13 @@ func _roll_levelup_options() -> Array:
 		if wl == 0:
 			pool.append({"kind": "w", "id": wid, "name": String(WEAPON_DEFS[wid]["name"]), "sub": "Yeni Silah", "desc": String(WEAPON_DEFS[wid]["desc"])})
 		elif wl < WEAPON_MAX:
-			pool.append({"kind": "w", "id": wid, "name": String(WEAPON_DEFS[wid]["name"]), "sub": "Seviye %d → %d" % [wl, wl + 1], "desc": String(WEAPON_DEFS[wid]["desc"])})
+			pool.append({"kind": "w", "id": wid, "name": String(WEAPON_DEFS[wid]["name"]), "sub": "Seviye %d -> %d" % [wl, wl + 1], "desc": String(WEAPON_DEFS[wid]["desc"])})
 	for pid in PASSIVE_DEFS:
 		var pl: int = int(passives.get(pid, 0))
 		if pl == 0:
 			pool.append({"kind": "p", "id": pid, "name": String(PASSIVE_DEFS[pid]["name"]), "sub": "Yeni Eşya", "desc": String(PASSIVE_DEFS[pid]["desc"])})
 		elif pl < PASSIVE_MAX:
-			pool.append({"kind": "p", "id": pid, "name": String(PASSIVE_DEFS[pid]["name"]), "sub": "Seviye %d → %d" % [pl, pl + 1], "desc": String(PASSIVE_DEFS[pid]["desc"])})
+			pool.append({"kind": "p", "id": pid, "name": String(PASSIVE_DEFS[pid]["name"]), "sub": "Seviye %d -> %d" % [pl, pl + 1], "desc": String(PASSIVE_DEFS[pid]["desc"])})
 	pool.shuffle()
 	return pool.slice(0, mini(3, pool.size()))
 

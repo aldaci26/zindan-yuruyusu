@@ -58,6 +58,14 @@ static func _add(parent: Node, mesh: Mesh, m: Material, pos: Vector3 = Vector3.Z
 # "oyun grafikleri gözükmüyor" hatası). Aynı boyutlarla çağrılan şekiller
 # artık aynı Mesh kaynağını paylaşıyor (mat() ile aynı yöntem).
 static var _mesh_cache: Dictionary = {}
+# _collapse() her çağrıda SurfaceTool ile YENİ, paylaşılmayan bir ArrayMesh
+# üretir. Kurt/domuz/ayı gibi "kind" bazında hep aynı görünen yaratıklar
+# Mermi Cehennemi'nde yüzlerce/binlerce kez doğup ölüyor; her doğumda bu
+# benzersiz mesh'i yeniden üretmek GPU tamponlarının hızla çoğalmasına ve
+# bir süre sonra (seviye ~10+) Web (GLES Compatibility) render yolunun
+# sessizce bozulup grafiklerin kaybolmasına yol açıyordu. Aynı "kind" için
+# birleştirilmiş mesh'i bir kere üretip önbelleğe alıp paylaşıyoruz.
+static var _collapsed_mesh_cache: Dictionary = {}
 
 static func box(parent: Node, size: Vector3, m: Material, pos: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var key := "box|%s" % [size]
@@ -159,16 +167,16 @@ static func _vc_shared_material(rough: float, metal: float, use_grain: bool) -> 
 	_vc_mat_cache[key] = m
 	return m
 
-static func _collapse(root: Node3D) -> void:
-	_collapse_node(root)
+static func _collapse(root: Node3D, cache_key: String = "") -> void:
+	_collapse_node(root, cache_key)
 
 static func _is_emissive(mi: MeshInstance3D) -> bool:
 	return mi.material_override != null and mi.material_override is StandardMaterial3D and mi.material_override.emission_enabled
 
-static func _collapse_node(n: Node) -> void:
+static func _collapse_node(n: Node, cache_key: String = "") -> void:
 	for c in n.get_children():
 		if c is Node3D and not (c is MeshInstance3D):
-			_collapse_node(c)
+			_collapse_node(c, cache_key)
 	var mat_groups: Dictionary = {}
 	var mat_order: Array = []
 	var vc_items: Array = []
@@ -201,13 +209,18 @@ static func _collapse_node(n: Node) -> void:
 		var items: Array = mat_groups[key]
 		if items.size() < 2:
 			continue
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		for mi in items:
-			var mesh: Mesh = mi.mesh
-			for si in mesh.get_surface_count():
-				st.append_from(mesh, si, mi.transform)
-		var merged: ArrayMesh = st.commit()
+		var full_key: String = (cache_key + "#e#" + key) if cache_key != "" else ""
+		var merged: ArrayMesh = _collapsed_mesh_cache.get(full_key) if full_key != "" else null
+		if merged == null:
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for mi in items:
+				var mesh: Mesh = mi.mesh
+				for si in mesh.get_surface_count():
+					st.append_from(mesh, si, mi.transform)
+			merged = st.commit()
+			if full_key != "":
+				_collapsed_mesh_cache[full_key] = merged
 		var ref_mi: MeshInstance3D = items[0]
 		var new_mi := MeshInstance3D.new()
 		new_mi.mesh = merged
@@ -236,48 +249,62 @@ static func _collapse_node(n: Node) -> void:
 		if items.size() < 2:
 			# Tek parça: birleştirmeye gerek yok, olduğu gibi bırak.
 			continue
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		var avg_rough := 0.0
-		var avg_metal := 0.0
-		var has_tex := false
-		for mi in items:
-			var mesh: Mesh = mi.mesh
-			var mat: Material = mi.material_override
-			var col := Color.WHITE
-			var rough := 0.8
-			var metal := 0.05
-			if mat != null and mat is StandardMaterial3D:
-				col = mat.albedo_color
-				rough = mat.roughness
-				metal = mat.metallic
-				if mat.albedo_texture != null:
-					has_tex = true
-			avg_rough += rough
-			avg_metal += metal
-			var xform: Transform3D = mi.transform
-			var nbasis := xform.basis.inverse().transposed()
-			for si in mesh.get_surface_count():
-				var arrays := mesh.surface_get_arrays(si)
-				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-				var norms = arrays[Mesh.ARRAY_NORMAL]
-				var uvs = arrays[Mesh.ARRAY_TEX_UV]
-				var idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-				st.set_color(col)
-				for ii in idx.size():
-					var vi: int = idx[ii]
-					if norms != null:
-						st.set_normal((nbasis * norms[vi]).normalized())
-					if uvs != null:
-						st.set_uv(uvs[vi])
+		var full_key: String = (cache_key + "#v#" + key) if cache_key != "" else ""
+		var cached_entry = _collapsed_mesh_cache.get(full_key) if full_key != "" else null
+		var merged: ArrayMesh
+		var rr: float
+		var rm: float
+		var has_tex: bool
+		if cached_entry != null:
+			merged = cached_entry["mesh"]
+			rr = cached_entry["rr"]
+			rm = cached_entry["rm"]
+			has_tex = cached_entry["has_tex"]
+		else:
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var avg_rough := 0.0
+			var avg_metal := 0.0
+			has_tex = false
+			for mi in items:
+				var mesh: Mesh = mi.mesh
+				var mat: Material = mi.material_override
+				var col := Color.WHITE
+				var rough := 0.8
+				var metal := 0.05
+				if mat != null and mat is StandardMaterial3D:
+					col = mat.albedo_color
+					rough = mat.roughness
+					metal = mat.metallic
+					if mat.albedo_texture != null:
+						has_tex = true
+				avg_rough += rough
+				avg_metal += metal
+				var xform: Transform3D = mi.transform
+				var nbasis := xform.basis.inverse().transposed()
+				for si in mesh.get_surface_count():
+					var arrays := mesh.surface_get_arrays(si)
+					var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+					var norms = arrays[Mesh.ARRAY_NORMAL]
+					var uvs = arrays[Mesh.ARRAY_TEX_UV]
+					var idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
 					st.set_color(col)
-					st.add_vertex(xform * verts[vi])
-		var merged: ArrayMesh = st.commit()
+					for ii in idx.size():
+						var vi: int = idx[ii]
+						if norms != null:
+							st.set_normal((nbasis * norms[vi]).normalized())
+						if uvs != null:
+							st.set_uv(uvs[vi])
+						st.set_color(col)
+						st.add_vertex(xform * verts[vi])
+			merged = st.commit()
+			rr = roundf((avg_rough / items.size()) * 5.0) / 5.0
+			rm = roundf((avg_metal / items.size()) * 5.0) / 5.0
+			if full_key != "":
+				_collapsed_mesh_cache[full_key] = {"mesh": merged, "rr": rr, "rm": rm, "has_tex": has_tex}
 		var ref_mi: MeshInstance3D = items[0]
 		var new_mi := MeshInstance3D.new()
 		new_mi.mesh = merged
-		var rr := roundf((avg_rough / items.size()) * 5.0) / 5.0
-		var rm := roundf((avg_metal / items.size()) * 5.0) / 5.0
 		new_mi.material_override = _vc_shared_material(rr, rm, has_tex)
 		new_mi.cast_shadow = ref_mi.cast_shadow
 		new_mi.layers = ref_mi.layers
@@ -452,7 +479,7 @@ static func make_wolf() -> Node3D:
 	var tail := cone(g, 0.14, 0.7, dk, Vector3(0, 0.85, -0.85), 5)
 	tail.rotation.x = -2.2
 	g.set_meta("legs", _legs(g, [[-0.2, 0.45, 0.5], [0.2, 0.45, 0.5], [-0.2, -0.45, 0.5], [0.2, -0.45, 0.5]], Vector3(0.15, 0.5, 0.17), dk))
-	_collapse(g)
+	_collapse(g, "wolf")
 	return g
 
 static func make_boar() -> Node3D:
@@ -470,14 +497,17 @@ static func make_boar() -> Node3D:
 		t.rotation.z = s * 0.3
 		cone(g, 0.1, 0.22, dk, Vector3(s * 0.2, 1.12, 0.85), 4)
 	g.set_meta("legs", _legs(g, [[-0.28, 0.5, 0.45], [0.28, 0.5, 0.45], [-0.28, -0.5, 0.45], [0.28, -0.5, 0.45]], Vector3(0.2, 0.45, 0.2), dk))
-	_collapse(g)
+	_collapse(g, "boar")
 	return g
 
 static func make_bear(o: Dictionary = {}) -> Node3D:
 	var g := Node3D.new()
-	var fur = mat(o.get("fur", Color.html("5a3b24")), 0.0, 0.95)
-	var dk = mat(o.get("dk", Color.html("3a2415")), 0.0, 0.95)
-	var lt = mat(o.get("lt", Color.html("9a6d46")), 0.0, 0.95)
+	var fur_c: Color = o.get("fur", Color.html("5a3b24"))
+	var dk_c: Color = o.get("dk", Color.html("3a2415"))
+	var lt_c: Color = o.get("lt", Color.html("9a6d46"))
+	var fur = mat(fur_c, 0.0, 0.95)
+	var dk = mat(dk_c, 0.0, 0.95)
+	var lt = mat(lt_c, 0.0, 0.95)
 	box(g, Vector3(1.1, 1.0, 1.6), fur, Vector3(0, 1.1, 0))
 	box(g, Vector3(0.95, 0.5, 0.7), fur, Vector3(0, 1.7, 0.4))
 	box(g, Vector3(0.75, 0.65, 0.7), fur, Vector3(0, 1.35, 1.15))
@@ -486,7 +516,7 @@ static func make_bear(o: Dictionary = {}) -> Node3D:
 	for s in [-1.0, 1.0]:
 		sph(g, 0.15, dk, Vector3(s * 0.3, 1.72, 1.0))
 	g.set_meta("legs", _legs(g, [[-0.4, 0.6, 0.65], [0.4, 0.6, 0.65], [-0.4, -0.6, 0.65], [0.4, -0.6, 0.65]], Vector3(0.3, 0.65, 0.32), dk))
-	_collapse(g)
+	_collapse(g, "bear:%s:%s:%s" % [fur_c.to_html(false), dk_c.to_html(false), lt_c.to_html(false)])
 	return g
 
 # ---------- boss ve yeni düşman modelleri ----------

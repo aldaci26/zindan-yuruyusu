@@ -12,6 +12,14 @@ var on_exit: Callable = Callable()
 var shared_world_env: WorldEnvironment = null  ## main.gd'nin WorldEnvironment'ı; varsa onu yeniden kullanırız.
 
 const ARENA_R := 46.0
+# Web (GLES Compatibility) render yolu, bir sahnedeki toplam MeshInstance3D/çizim
+# sayısı belli bir eşiği aştığında render pipeline'ını tamamen bozuyor (bkz.
+# "oyun grafikleri gözükmüyor" hatası, commit 90ae03e). Düşmanlar süresiz
+# artabildiğinden (öldürme oranı düşerse), uzun koşularda (seviye ~10+) bu
+# eşiği yeniden aşıp grafiklerin kaybolmasına yol açıyordu. Eş zamanlı canlı
+# düşman/altın/zümrüt sayısını sabit bir tavanla sınırlıyoruz.
+const MAX_ENEMIES := 45
+const MAX_PICKUPS := 160  # gems + coins toplamı
 
 const CHAR_DEFS := {
 	"savasci": {"name": "Savaşçı Grum", "desc": "Can: Yüksek · Başlangıç: Dönen Balta", "hp": 140.0, "spd": 5.6, "dmg": 1.0, "weapon": "axe", "skin": {"metal": Color("8a6a3a"), "cloth": Color("7a2020")}},
@@ -929,7 +937,7 @@ func _move_player(dt: float) -> void:
 			var nrm := Vector2(P["x"], P["z"]).normalized()
 			P["x"] = nrm.x * ARENA_R
 			P["z"] = nrm.y * ARENA_R
-		P["yaw"] = atan2(v.x, v.y) + PI
+		P["yaw"] = atan2(v.x, v.y)  ## Node3D.rotation.y=θ için local +Z world'de (sin θ, cos θ)'ya denk gelir; +PI eklemek modeli ters (geriye bakar) yapıyordu
 		walk_ph += dt * sp * 0.9
 	player.position = Vector3(P["x"], 0.0, P["z"])
 	player.rotation.y = P["yaw"]
@@ -954,11 +962,15 @@ func _spawn_wave(dt: float) -> void:
 		return
 	var rate: float = maxf(0.18, 0.95 - t * 0.012)
 	spawn_t = rate
-	var n: int = 1 + int(t / 45.0)
+	var n: int = mini(8, 1 + int(t / 45.0))
 	for i in n:
+		if enemies.size() >= MAX_ENEMIES:
+			break
 		_spawn_enemy()
 
 func _spawn_enemy() -> void:
+	if enemies.size() >= MAX_ENEMIES:
+		return
 	var a := randf() * TAU
 	var r := ARENA_R * 1.05
 	var x: float = float(P["x"]) + cos(a) * r
@@ -1006,7 +1018,7 @@ func _update_enemies(dt: float) -> void:
 			e["x"] += dx / d * sp * dt
 			e["z"] += dz / d * sp * dt
 		e["node"].position = Vector3(e["x"], 0.0, e["z"])
-		e["node"].rotation.y = atan2(dx, dz) + PI
+		e["node"].rotation.y = atan2(dx, dz)  ## oyuncuyla aynı düzeltme: +PI düşmanları da ters yürütüyordu
 		var legs: Array = e["legs"]
 		if legs.size() >= 2:
 			e["walk_ph"] += dt * e["spd"] * 1.1
@@ -1180,10 +1192,21 @@ func _fire_whip(lv: int) -> void:
 	if evo:
 		dirs.append(float(P["yaw"]) + PI)  ## evrimleşince arkaya da vurur
 	for dir_yaw in dirs:
-		var fx := Dwarf.box(self, Vector3(r * 1.1, 0.08, r * 0.9), Dwarf.mat(Color.html("d8d8e8"), 0.4, 0.3, Color.html("ffffff"), 1.0), Vector3(P["x"], 0.1, P["z"]))
+		# Düz tek bir beyaz kutu yerine, yayı yelpaze gibi taklit eden birkaç
+		# ince, fırtına temasına uygun mavi-beyaz "kırbaç" dilimi; her biri
+		# ayrı açıda durup kavisli bir vuruş izlenimi veriyor.
+		var fx := Node3D.new()
+		fx.position = Vector3(P["x"], 0.12, P["z"])
 		fx.rotation.y = dir_yaw
-		fx.position += Vector3(sin(dir_yaw), 0.0, cos(dir_yaw)) * r * 0.4
-		fx_list.append({"node": fx, "life": 0.18, "max_life": 0.18, "kind": "whip"})
+		add_child(fx)
+		var slice_n := 3
+		for s in slice_n:
+			var k: float = (float(s) / float(slice_n - 1)) - 0.5  # -0.5..0.5
+			var pivot_n := Node3D.new()
+			pivot_n.rotation.y = k * half_arc * 1.6
+			fx.add_child(pivot_n)
+			Dwarf.box(pivot_n, Vector3(0.2, 0.07, r * 0.9), Dwarf.mat(Color.html("bfe8ff"), 0.5, 0.2, Color.html("7ad0ff"), 2.0), Vector3(0, 0, r * 0.45))
+		fx_list.append({"node": fx, "life": 0.2, "max_life": 0.2, "kind": "whip"})
 		for e in enemies:
 			var dx: float = e["x"] - float(P["x"])
 			var dz: float = e["z"] - float(P["z"])
@@ -1206,8 +1229,10 @@ func _tick_aura(lv: int, dt: float) -> void:
 		if _aura_fx != null and is_instance_valid(_aura_fx):
 			_aura_fx.queue_free()
 		_aura_r = r
-		_aura_fx = Dwarf.cyl(self, r, r, 0.05, Dwarf.mat(Color.html("5a2a7a"), 0.0, 0.5, Color.html("8a3aff"), 1.0), Vector3(P["x"], 0.05, P["z"]))
-	_aura_fx.position = Vector3(float(P["x"]), 0.05, float(P["z"]))
+		# Düz, dolu bir disk yerine ince parlayan bir halka: "kara nefes" hissini
+		# daha çok veriyor ve yere yapışmış mor leke gibi görünmüyor.
+		_aura_fx = Dwarf.torus(self, r, 0.09 + 0.02 * lv, Dwarf.mat(Color.html("2a0a4a"), 0.0, 0.3, Color.html("b05aff"), 1.8), Vector3(P["x"], 0.06, P["z"]))
+	_aura_fx.position = Vector3(float(P["x"]), 0.06, float(P["z"]))
 	_aura_t -= dt
 	if _aura_t > 0.0:
 		return
@@ -1231,6 +1256,10 @@ func _update_fx(dt: float) -> void:
 		if is_instance_valid(f["node"]) and f["kind"] == "nova":
 			var k: float = 1.0 - f["life"] / f["max_life"]
 			f["node"].scale = Vector3.ONE * (1.0 + k * 0.4)
+		elif is_instance_valid(f["node"]) and f["kind"] == "whip":
+			# Hızlı bir "vuruş" izlenimi: büyüyüp sönerek kayboluyor.
+			var k2: float = f["life"] / f["max_life"]
+			f["node"].scale = Vector3.ONE * (0.75 + 0.5 * k2)
 		fx_list[i] = f
 		i -= 1
 
@@ -1246,7 +1275,26 @@ func _hit_enemy(e: Dictionary, dmg: float) -> void:
 	if e["hp"] <= 0.0:
 		e["dead"] = true
 
+func _trim_pickups() -> void:
+	# Uzun koşularda toplanmadan biriken zümrüt/altın sayısı da sahne çizim
+	# sayısını artırıp Web'de grafiklerin kaybolmasına katkı yapabiliyor;
+	# en eskisini silerek toplamı sabit bir tavanda tutuyoruz.
+	while gems.size() + coins.size() >= MAX_PICKUPS:
+		if gems.size() >= coins.size() and gems.size() > 0:
+			var g: Dictionary = gems[0]
+			if is_instance_valid(g["node"]):
+				g["node"].queue_free()
+			gems.remove_at(0)
+		elif coins.size() > 0:
+			var c: Dictionary = coins[0]
+			if is_instance_valid(c["node"]):
+				c["node"].queue_free()
+			coins.remove_at(0)
+		else:
+			break
+
 func _spawn_gem(x: float, z: float, val: float) -> void:
+	_trim_pickups()
 	var node := Dwarf.sph(self, 0.14, Dwarf.mat(Color.html("4af0a0"), 0.0, 0.3, Color.html("30ffa0"), 2.2), Vector3(x, 0.5, z))
 	gems.append({"node": node, "x": x, "z": z, "val": val})
 
@@ -1284,6 +1332,7 @@ func _gain_xp(v: float) -> void:
 		levelup_box.visible = true
 
 func _spawn_coin(x: float, z: float, val: int) -> void:
+	_trim_pickups()
 	var node := Dwarf.sph(self, 0.12, Dwarf.mat(Color.html("ffd23a"), 0.6, 0.3, Color.html("ffcf3a"), 1.2), Vector3(x, 0.4, z))
 	coins.append({"node": node, "x": x, "z": z, "val": val})
 

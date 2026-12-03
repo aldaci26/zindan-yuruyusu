@@ -21,6 +21,18 @@ const ARENA_R := 46.0
 const MAX_ENEMIES := 45
 const MAX_PICKUPS := 160  # gems + coins toplamı
 
+## Düşman türlerinin temel istatistikleri. "bat" (yarasa), erken/orta oyunda
+## sürü baskısı için hızlı ama çok zayıf bir düşman; wolf/boar/bear eskisi
+## gibi zamanla güçlenen "ana" düşmanlar. Artık tek bir "tier" yerine, zamana
+## göre ağırlıklandırılmış bir karışım halinde (_enemy_tier()) birlikte
+## doğuyorlar — hem daha çeşitli hem de zorluk eğrisi daha pürüzsüz.
+const ENEMY_STATS := {
+	"bat": {"hp": 4.0, "dmg": 1.6, "spd": 4.7},
+	"wolf": {"hp": 10.0, "dmg": 4.0, "spd": 3.6},
+	"boar": {"hp": 16.0, "dmg": 6.0, "spd": 3.0},
+	"bear": {"hp": 34.0, "dmg": 10.0, "spd": 2.6},
+}
+
 const CHAR_DEFS := {
 	"savasci": {"name": "Savaşçı Grum", "desc": "Can: Yüksek · Başlangıç: Dönen Balta", "hp": 140.0, "spd": 5.6, "dmg": 1.0, "weapon": "axe", "skin": {"metal": Color("8a6a3a"), "cloth": Color("7a2020")}},
 	"izci": {"name": "İzci Fenna", "desc": "Hız: Yüksek · Başlangıç: Rün Cıvatası", "hp": 100.0, "spd": 6.8, "dmg": 1.0, "weapon": "bolt", "skin": {"metal": Color("3a6a4a"), "cloth": Color("2a5a3a")}},
@@ -769,6 +781,10 @@ func _restart_run() -> void:
 		_aura_fx.queue_free()
 	_aura_fx = null
 	_aura_r = -1.0
+	for nd in _axe_nodes:
+		if is_instance_valid(nd):
+			nd.queue_free()
+	_axe_nodes.clear()
 	for e in enemies:
 		if is_instance_valid(e["node"]):
 			e["node"].queue_free()
@@ -874,10 +890,19 @@ func _tick_events() -> void:
 func _trigger_miniboss_wave() -> void:
 	var names := ["İhtiyar Kurt Reisi", "Zırhlı Domuz Şefi", "Kabus Ayısı"]
 	_show_event_banner("%s beliriyor!" % names[randi() % names.size()])
-	var kind := _enemy_tier()
+	var kind := _boss_tier()
 	for i in 6:
 		_spawn_enemy()
 	_spawn_boss(kind)
+
+## Mini-boss her zaman "ana" türlerden biri (wolf/boar/bear) olur; yarasa
+## çok zayıf bir sürü düşmanı olduğu için boss olarak uygun değil.
+func _boss_tier() -> String:
+	if t > 240.0:
+		return "bear"
+	if t > 100.0:
+		return "boar"
+	return "wolf"
 
 func _spawn_boss(kind: String) -> void:
 	var a := randf() * TAU
@@ -892,11 +917,9 @@ func _spawn_boss(kind: String) -> void:
 	node.scale = Vector3.ONE * 1.6
 	add_child(node)
 	var hp_scale: float = 1.0 + t * 0.03
-	var base_hp: float = {"wolf": 10.0, "boar": 16.0, "bear": 34.0}[kind]
-	var base_dmg: float = {"wolf": 4.0, "boar": 6.0, "bear": 10.0}[kind]
-	var base_spd: float = {"wolf": 3.6, "boar": 3.0, "bear": 2.6}[kind]
-	enemies.append({"node": node, "x": x, "z": z, "hp": float(base_hp) * hp_scale * 7.0, "maxhp": float(base_hp) * hp_scale * 7.0,
-		"dmg": float(base_dmg) * 1.6, "spd": float(base_spd) * 0.85, "hit_cd": 0.0, "walk_ph": randf() * TAU, "legs": node.get_meta("legs", []),
+	var st: Dictionary = ENEMY_STATS[kind]
+	enemies.append({"node": node, "x": x, "z": z, "hp": float(st["hp"]) * hp_scale * 7.0, "maxhp": float(st["hp"]) * hp_scale * 7.0,
+		"dmg": float(st["dmg"]) * 1.6, "spd": float(st["spd"]) * 0.85, "hit_cd": 0.0, "walk_ph": randf() * TAU, "legs": node.get_meta("legs", []),
 		"boss": true, "gold": 40 + int(t / 10.0)})
 
 var _event_ft := 0.0
@@ -949,11 +972,27 @@ func _move_player(dt: float) -> void:
 
 ## ---------- Düşman dalgaları ----------
 
+## Vampire Survivors'daki gibi düşman türleri zamanla sertçe değişmek yerine
+## birlikte, ağırlıklandırılmış şekilde karışık doğuyor: yarasalar erken
+# oyunda baskın sürü düşmanı, kurtlar her zaman mevcut, domuzlar ~80sn'den
+## sonra, ayılar ~200sn'den sonra karışıma katılıp giderek ağırlık kazanıyor.
+## Böylece hem tür çeşitliliği artıyor hem de zorluk eğrisi keskin
+## sıçramalar yerine pürüzsüzce yükseliyor.
 func _enemy_tier() -> String:
-	if t > 240.0:
-		return "bear"
-	if t > 100.0:
-		return "boar"
+	var w := {
+		"bat": clampf(38.0 - t * 0.25, 4.0, 38.0),
+		"wolf": 35.0,
+		"boar": clampf((t - 80.0) * 0.6, 0.0, 40.0),
+		"bear": clampf((t - 200.0) * 0.5, 0.0, 35.0),
+	}
+	var total := 0.0
+	for k in w:
+		total += w[k]
+	var r := randf() * total
+	for k in w:
+		r -= w[k]
+		if r <= 0.0:
+			return k
 	return "wolf"
 
 func _spawn_wave(dt: float) -> void:
@@ -980,14 +1019,13 @@ func _spawn_enemy() -> void:
 	match kind:
 		"boar": node = Dwarf.make_boar()
 		"bear": node = Dwarf.make_bear()
+		"bat": node = Dwarf.make_bat()
 		_: node = Dwarf.make_wolf()
 	add_child(node)
 	var hp_scale: float = 1.0 + t * 0.03
-	var base_hp: float = {"wolf": 10.0, "boar": 16.0, "bear": 34.0}[kind]
-	var base_dmg: float = {"wolf": 4.0, "boar": 6.0, "bear": 10.0}[kind]
-	var base_spd: float = {"wolf": 3.6, "boar": 3.0, "bear": 2.6}[kind]
-	enemies.append({"node": node, "x": x, "z": z, "hp": float(base_hp) * hp_scale, "maxhp": float(base_hp) * hp_scale,
-		"dmg": float(base_dmg), "spd": float(base_spd), "hit_cd": 0.0, "walk_ph": randf() * TAU, "legs": node.get_meta("legs", [])})
+	var st: Dictionary = ENEMY_STATS[kind]
+	enemies.append({"node": node, "x": x, "z": z, "hp": float(st["hp"]) * hp_scale, "maxhp": float(st["hp"]) * hp_scale,
+		"dmg": float(st["dmg"]), "spd": float(st["spd"]), "hit_cd": 0.0, "walk_ph": randf() * TAU, "legs": node.get_meta("legs", [])})
 
 func _update_enemies(dt: float) -> void:
 	var i := enemies.size() - 1
@@ -1068,16 +1106,41 @@ func _fire_weapons(dt: float) -> void:
 				_fire_whip(lv)
 
 var axe_ph := 0.0
+## _axe_nodes: dönen baltaların kalıcı görsel düğümleri. Eskiden "axe" silahı
+## hasar veriyordu ama ekranda HİÇBİR görseli yoktu (yalnızca matematiksel
+## bir mesafe kontrolüydü) — şimdi oyuncunun etrafında gerçekten dönen,
+## kendi ekseni etrafında da çevrilen küçük balta modelleri var. Düğümler
+## sayı değiştiğinde (seviye atlama/evrim) yeniden kuruluyor, aksi halde her
+## karede yalnızca konumları güncelleniyor.
+var _axe_nodes: Array = []
 func _tick_axe(lv: int, dt: float) -> void:
 	axe_ph += dt * 2.6
 	var evo: bool = evolved.get("axe", false)
 	var n: int = 1 + lv + (2 if evo else 0)
 	var r := 2.4 * (1.2 if evo else 1.0)
 	var dmg: float = 7.0 * float(P["dmg_mult"]) * (1.0 + 0.25 * lv) * _evo_bonus("axe")
+	if _axe_nodes.size() != n:
+		for nd in _axe_nodes:
+			if is_instance_valid(nd):
+				nd.queue_free()
+		_axe_nodes.clear()
+		var head_mat := Dwarf.mat(Color.html("c9d4de"), 0.7, 0.3, Color.html("8fd0ff"), 1.8) if evo else Dwarf.mat(Color.html("aab4c0"), 0.6, 0.35)
+		var handle_mat := Dwarf.mat(Color.html("5a3b24"), 0.0, 0.9)
+		for k in n:
+			var ax_node := Node3D.new()
+			add_child(ax_node)
+			Dwarf.cyl(ax_node, 0.03, 0.03, 0.5, handle_mat, Vector3.ZERO, 6)
+			Dwarf.box(ax_node, Vector3(0.05, 0.38, 0.3), head_mat, Vector3(0, 0.2, 0))
+			Dwarf.box(ax_node, Vector3(0.05, 0.38, 0.3), head_mat, Vector3(0, -0.2, 0))
+			_axe_nodes.append(ax_node)
 	for k in n:
 		var ang := axe_ph + TAU * float(k) / float(n)
 		var ax: float = float(P["x"]) + cos(ang) * r
 		var az: float = float(P["z"]) + sin(ang) * r
+		var nd: Node3D = _axe_nodes[k]
+		nd.position = Vector3(ax, 1.0, az)
+		nd.rotation.y = ang
+		nd.rotation.z = axe_ph * 4.0
 		for e in enemies:
 			if Vector2(e["x"] - ax, e["z"] - az).length() < 0.9:
 				_hit_enemy(e, dmg * dt * 2.5)

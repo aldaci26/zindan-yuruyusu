@@ -66,6 +66,34 @@ static var _mesh_cache: Dictionary = {}
 # sessizce bozulup grafiklerin kaybolmasına yol açıyordu. Aynı "kind" için
 # birleştirilmiş mesh'i bir kere üretip önbelleğe alıp paylaşıyoruz.
 static var _collapsed_mesh_cache: Dictionary = {}
+# _collapsed_mesh_cache sayesinde birleştirilmiş ArrayMesh paylaşılıyor, ama
+# her doğumda yine de gövdeyi oluşturan 6-10 geçici parça (box/sph/cone)
+# düğümü baştan yaratılıp eklenip _collapse_node() içinde hemen silinip
+# (queue_free) yerine birleştirilmiş tek/birkaç parça konuyordu — tamamen
+# gereksiz Node3D/MeshInstance3D oluşturma+yok etme trafiği. Kurt/domuz/ayı
+# gibi uzun koşularda yüzlerce/binlerce kez doğan yaratıklar için, "kind"
+# bazında birleştirilmiş SONUÇ parça listesini de ayrıca önbelleğe alıp,
+# önbellek doluysa gövdeyi hiç kurmadan doğrudan son MeshInstance3D'leri
+# oluşturuyoruz (bacaklar hâlâ ayrı kalıp animasyon için normal şekilde
+# kuruluyor).
+static var _body_cache: Dictionary = {}
+
+## cache_key için önbellekte hazır birleştirilmiş gövde parçaları varsa onları
+## doğrudan g'ye ekleyip true döner; yoksa false döner (çağıran, gövdeyi
+## normal şekilde kurup _collapse() çağırmalı).
+static func build_cached_body(g: Node3D, cache_key: String) -> bool:
+	var pieces = _body_cache.get(cache_key)
+	if pieces == null:
+		return false
+	for p in pieces:
+		var mi := MeshInstance3D.new()
+		mi.mesh = p["mesh"]
+		mi.material_override = p["material"]
+		mi.cast_shadow = p["cast_shadow"]
+		mi.layers = p["layers"]
+		mi.extra_cull_margin = p["extra_cull_margin"]
+		g.add_child(mi)
+	return true
 
 static func box(parent: Node, size: Vector3, m: Material, pos: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var key := "box|%s" % [size]
@@ -168,15 +196,22 @@ static func _vc_shared_material(rough: float, metal: float, use_grain: bool) -> 
 	return m
 
 static func _collapse(root: Node3D, cache_key: String = "") -> void:
-	_collapse_node(root, cache_key)
+	_collapse_node(root, cache_key, true)
 
 static func _is_emissive(mi: MeshInstance3D) -> bool:
 	return mi.material_override != null and mi.material_override is StandardMaterial3D and mi.material_override.emission_enabled
 
-static func _collapse_node(n: Node, cache_key: String = "") -> void:
+## is_root: yalnızca en dıştaki çağrı (gövdenin kendisi) true olur; iç içe
+## konteynerler (örn. bacak pivotları) false ile çağrılır. build_cached_body()
+## sonucu her zaman doğrudan g'nin (gövdenin) çocuğu olarak ekleneceği için,
+## _body_cache'e yalnızca kök seviyede birleştirilen parçalar kaydedilir —
+## bir alt konteynerden gelen parça kaydedilseydi, o parçanın vertex'leri o
+## konteynerin yerel uzayında olurdu ve doğrudan g'ye eklenince yanlış yerde
+## görünürdü.
+static func _collapse_node(n: Node, cache_key: String = "", is_root: bool = false) -> void:
 	for c in n.get_children():
 		if c is Node3D and not (c is MeshInstance3D):
-			_collapse_node(c, cache_key)
+			_collapse_node(c, cache_key, false)
 	var mat_groups: Dictionary = {}
 	var mat_order: Array = []
 	var vc_items: Array = []
@@ -232,6 +267,10 @@ static func _collapse_node(n: Node, cache_key: String = "") -> void:
 		for mi in items:
 			n.remove_child(mi)
 			mi.queue_free()
+		if is_root and cache_key != "":
+			if not _body_cache.has(cache_key):
+				_body_cache[cache_key] = []
+			_body_cache[cache_key].append({"mesh": new_mi.mesh, "material": new_mi.material_override, "cast_shadow": new_mi.cast_shadow, "layers": new_mi.layers, "extra_cull_margin": new_mi.extra_cull_margin})
 	# Emisyonsuz parçalar: cast_shadow/layers/doku-var-mı'ya göre grupla,
 	# farklı materyaller olsa bile tek mesh'te birleştir (vertex color).
 	var vc_groups: Dictionary = {}
@@ -313,7 +352,17 @@ static func _collapse_node(n: Node, cache_key: String = "") -> void:
 		for mi in items:
 			n.remove_child(mi)
 			mi.queue_free()
-
+		if is_root and cache_key != "":
+			if not _body_cache.has(cache_key):
+				_body_cache[cache_key] = []
+			_body_cache[cache_key].append({"mesh": new_mi.mesh, "material": new_mi.material_override, "cast_shadow": new_mi.cast_shadow, "layers": new_mi.layers, "extra_cull_margin": new_mi.extra_cull_margin})
+	if is_root and cache_key != "" and _body_cache.has(cache_key):
+		# Birleştirilemeyen (tekil kalan) bir parça varsa kök düğümün çocuk
+		# sayısı kaydedilen parça sayısıyla eşleşmez — bu durumda hızlı yoldan
+		# güvenle yeniden üretilemeyeceği için önbellek girdisini iptal ediyoruz,
+		# böylece bu "kind" için her zaman normal (yavaş ama doğru) yol kullanılır.
+		if n.get_child_count() != (_body_cache[cache_key] as Array).size():
+			_body_cache.erase(cache_key)
 ## Cüce savaşçı. o: skin, metal, cloth, beard (Color), helm (bool), prop ("axe", "hammer", "spear", "none")
 static func make_dwarf(o: Dictionary = {}) -> Node3D:
 	var g := Node3D.new()
@@ -465,39 +514,41 @@ static func _legs(g: Node3D, defs: Array, leg_size: Vector3, m: Material) -> Arr
 
 static func make_wolf() -> Node3D:
 	var g := Node3D.new()
-	var fur = mat(Color.html("7d838c"), 0.0, 0.95)
 	var dk = mat(Color.html("4b5058"), 0.0, 0.95)
-	var lt = mat(Color.html("cfd5db"), 0.0, 0.95)
-	var eye = mat(Color.html("ffd23a"), 0.0, 0.5, Color.html("ffa000"), 1.5)
-	box(g, Vector3(0.55, 0.55, 1.2), fur, Vector3(0, 0.75, 0))
-	box(g, Vector3(0.62, 0.6, 0.5), lt, Vector3(0, 0.8, 0.45))
-	box(g, Vector3(0.42, 0.4, 0.45), fur, Vector3(0, 0.95, 0.85))
-	box(g, Vector3(0.22, 0.2, 0.32), dk, Vector3(0, 0.88, 1.16))
-	for s in [-1.0, 1.0]:
-		cone(g, 0.09, 0.22, dk, Vector3(s * 0.14, 1.22, 0.78), 4)
-		sph(g, 0.04, eye, Vector3(s * 0.12, 1.0, 1.06))
-	var tail := cone(g, 0.14, 0.7, dk, Vector3(0, 0.85, -0.85), 5)
-	tail.rotation.x = -2.2
+	if not build_cached_body(g, "wolf"):
+		var fur = mat(Color.html("7d838c"), 0.0, 0.95)
+		var lt = mat(Color.html("cfd5db"), 0.0, 0.95)
+		var eye = mat(Color.html("ffd23a"), 0.0, 0.5, Color.html("ffa000"), 1.5)
+		box(g, Vector3(0.55, 0.55, 1.2), fur, Vector3(0, 0.75, 0))
+		box(g, Vector3(0.62, 0.6, 0.5), lt, Vector3(0, 0.8, 0.45))
+		box(g, Vector3(0.42, 0.4, 0.45), fur, Vector3(0, 0.95, 0.85))
+		box(g, Vector3(0.22, 0.2, 0.32), dk, Vector3(0, 0.88, 1.16))
+		for s in [-1.0, 1.0]:
+			cone(g, 0.09, 0.22, dk, Vector3(s * 0.14, 1.22, 0.78), 4)
+			sph(g, 0.04, eye, Vector3(s * 0.12, 1.0, 1.06))
+		var tail := cone(g, 0.14, 0.7, dk, Vector3(0, 0.85, -0.85), 5)
+		tail.rotation.x = -2.2
+		_collapse(g, "wolf")
 	g.set_meta("legs", _legs(g, [[-0.2, 0.45, 0.5], [0.2, 0.45, 0.5], [-0.2, -0.45, 0.5], [0.2, -0.45, 0.5]], Vector3(0.15, 0.5, 0.17), dk))
-	_collapse(g, "wolf")
 	return g
 
 static func make_boar() -> Node3D:
 	var g := Node3D.new()
-	var fur = mat(Color.html("6b4a33"), 0.0, 0.95)
 	var dk = mat(Color.html("3b281b"), 0.0, 0.95)
-	var tusk = mat(Color.html("f0e6cf"), 0.0, 0.6)
-	box(g, Vector3(0.8, 0.75, 1.3), fur, Vector3(0, 0.8, 0))
-	box(g, Vector3(0.7, 0.4, 0.6), dk, Vector3(0, 1.25, 0.25))
-	box(g, Vector3(0.6, 0.55, 0.55), fur, Vector3(0, 0.8, 0.95))
-	box(g, Vector3(0.35, 0.28, 0.3), mat(Color.html("b98a7a"), 0.0, 0.9), Vector3(0, 0.7, 1.32))
-	for s in [-1.0, 1.0]:
-		var t := cone(g, 0.05, 0.38, tusk, Vector3(s * 0.2, 0.62, 1.34), 5)
-		t.rotation.x = -0.9
-		t.rotation.z = s * 0.3
-		cone(g, 0.1, 0.22, dk, Vector3(s * 0.2, 1.12, 0.85), 4)
+	if not build_cached_body(g, "boar"):
+		var fur = mat(Color.html("6b4a33"), 0.0, 0.95)
+		var tusk = mat(Color.html("f0e6cf"), 0.0, 0.6)
+		box(g, Vector3(0.8, 0.75, 1.3), fur, Vector3(0, 0.8, 0))
+		box(g, Vector3(0.7, 0.4, 0.6), dk, Vector3(0, 1.25, 0.25))
+		box(g, Vector3(0.6, 0.55, 0.55), fur, Vector3(0, 0.8, 0.95))
+		box(g, Vector3(0.35, 0.28, 0.3), mat(Color.html("b98a7a"), 0.0, 0.9), Vector3(0, 0.7, 1.32))
+		for s in [-1.0, 1.0]:
+			var t := cone(g, 0.05, 0.38, tusk, Vector3(s * 0.2, 0.62, 1.34), 5)
+			t.rotation.x = -0.9
+			t.rotation.z = s * 0.3
+			cone(g, 0.1, 0.22, dk, Vector3(s * 0.2, 1.12, 0.85), 4)
+		_collapse(g, "boar")
 	g.set_meta("legs", _legs(g, [[-0.28, 0.5, 0.45], [0.28, 0.5, 0.45], [-0.28, -0.5, 0.45], [0.28, -0.5, 0.45]], Vector3(0.2, 0.45, 0.2), dk))
-	_collapse(g, "boar")
 	return g
 
 static func make_bear(o: Dictionary = {}) -> Node3D:
@@ -505,18 +556,42 @@ static func make_bear(o: Dictionary = {}) -> Node3D:
 	var fur_c: Color = o.get("fur", Color.html("5a3b24"))
 	var dk_c: Color = o.get("dk", Color.html("3a2415"))
 	var lt_c: Color = o.get("lt", Color.html("9a6d46"))
-	var fur = mat(fur_c, 0.0, 0.95)
 	var dk = mat(dk_c, 0.0, 0.95)
-	var lt = mat(lt_c, 0.0, 0.95)
-	box(g, Vector3(1.1, 1.0, 1.6), fur, Vector3(0, 1.1, 0))
-	box(g, Vector3(0.95, 0.5, 0.7), fur, Vector3(0, 1.7, 0.4))
-	box(g, Vector3(0.75, 0.65, 0.7), fur, Vector3(0, 1.35, 1.15))
-	box(g, Vector3(0.4, 0.3, 0.4), lt, Vector3(0, 1.2, 1.55))
-	box(g, Vector3(0.14, 0.1, 0.08), dk, Vector3(0, 1.3, 1.76))
-	for s in [-1.0, 1.0]:
-		sph(g, 0.15, dk, Vector3(s * 0.3, 1.72, 1.0))
+	var cache_key := "bear:%s:%s:%s" % [fur_c.to_html(false), dk_c.to_html(false), lt_c.to_html(false)]
+	if not build_cached_body(g, cache_key):
+		var fur = mat(fur_c, 0.0, 0.95)
+		var lt = mat(lt_c, 0.0, 0.95)
+		box(g, Vector3(1.1, 1.0, 1.6), fur, Vector3(0, 1.1, 0))
+		box(g, Vector3(0.95, 0.5, 0.7), fur, Vector3(0, 1.7, 0.4))
+		box(g, Vector3(0.75, 0.65, 0.7), fur, Vector3(0, 1.35, 1.15))
+		box(g, Vector3(0.4, 0.3, 0.4), lt, Vector3(0, 1.2, 1.55))
+		box(g, Vector3(0.14, 0.1, 0.08), dk, Vector3(0, 1.3, 1.76))
+		for s in [-1.0, 1.0]:
+			sph(g, 0.15, dk, Vector3(s * 0.3, 1.72, 1.0))
+		_collapse(g, cache_key)
 	g.set_meta("legs", _legs(g, [[-0.4, 0.6, 0.65], [0.4, 0.6, 0.65], [-0.4, -0.6, 0.65], [0.4, -0.6, 0.65]], Vector3(0.3, 0.65, 0.32), dk))
-	_collapse(g, "bear:%s:%s:%s" % [fur_c.to_html(false), dk_c.to_html(false), lt_c.to_html(false)])
+	return g
+
+## Yarasa: küçük, hızlı, zayıf bir sürü düşmanı. Bacak yerine iki kanat
+## pivotu var; survivors.gd'deki yürüme animasyon kodu bu pivotları ters
+## yönde döndürerek kanat çırpma hissi veriyor (ekstra kod gerekmiyor).
+static func make_bat() -> Node3D:
+	var g := Node3D.new()
+	var mem = mat(Color.html("2a1f2e"), 0.0, 0.85)
+	if not build_cached_body(g, "bat"):
+		var fur = mat(Color.html("4a3a52"), 0.0, 0.9)
+		var eye = mat(Color.html("ff3a3a"), 0.0, 0.5, Color.html("ff2020"), 2.0)
+		sph(g, 0.22, fur, Vector3(0, 0.9, 0))
+		sph(g, 0.1, fur, Vector3(0, 0.95, 0.2))
+		for s in [-1.0, 1.0]:
+			cone(g, 0.05, 0.16, fur, Vector3(s * 0.1, 1.1, 0.12), 4)
+			sph(g, 0.03, eye, Vector3(s * 0.08, 0.95, 0.38))
+		_collapse(g, "bat")
+	var wingL := pivot(g, Vector3(-0.18, 0.92, 0))
+	var wingR := pivot(g, Vector3(0.18, 0.92, 0))
+	box(wingL, Vector3(0.55, 0.04, 0.3), mem, Vector3(-0.26, 0, 0))
+	box(wingR, Vector3(0.55, 0.04, 0.3), mem, Vector3(0.26, 0, 0))
+	g.set_meta("legs", [wingL, wingR])
 	return g
 
 # ---------- boss ve yeni düşman modelleri ----------
